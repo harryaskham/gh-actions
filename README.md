@@ -72,6 +72,7 @@ jobs:
 | `install-nix` | `true` | Set `false` on self-hosted hosts that already run Nix. |
 | `isolate-home` | `false` | Per-job HOME; set on long-lived self-hosted runners so the cache action's nix.conf edits don't accumulate. Daemon ports are always derived per runner. |
 | `cache-push` | `action` | `closure` pushes each build's closure with a standalone daemon via the job's OIDC token, for self-hosted Linux runners whose user is not a trusted Nix user (where `flakehub-cache-action` refuses to start); the publish job then skips the cache action too. |
+| `push-cargo-deps` | `true` | Also pushes the Crane dependency builds (`buildDepsOnly`, `*-deps`) the build realized. They are build inputs, outside the runtime closure, so the closure push skips them; cached, they let a later build with the same `Cargo.lock` compile only the workspace. |
 | `enqueue-closures` | `true` | Pushes each full closure explicitly. Long-lived runners never rebuild paths already in their store, so the post-build hook alone misses them. |
 | `visibility` | empty | `public`, `unlisted` or `private` publishes after all builds pass. Empty only populates the cache. |
 | `include-output-paths` | `true` | Publishes resolved store paths for `fh resolve` / `fh apply`. |
@@ -104,6 +105,8 @@ FlakeHub Cache, so later runs are fast.
 ## Self-test
 
 `self-test.yml` runs `flakehub-build.yml` on x86_64-linux and aarch64-linux
-against `test/selftest`, two `/bin/sh` derivations whose paths change every
-commit. A fresh runner then substitutes the closure with `--max-jobs 0`. It
-never publishes.
+against `test/selftest`, `/bin/sh` derivations whose paths change every
+commit. A fresh runner then substitutes the two-path closure with
+`--max-jobs 0`, and the stand-in Crane dependency build behind it, and checks
+that the other build-time input (`*-npm-deps`) was not pushed. It never
+publishes.
