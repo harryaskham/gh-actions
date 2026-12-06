@@ -50,6 +50,15 @@ on:
           user is not trusted. The publish job then skips the cache action too.
         type: string
         default: action
+      push-cargo-deps:
+        description: >-
+          Also push the Crane dependency builds (buildDepsOnly, named *-deps)
+          that the build realized. They are build inputs, not part of the
+          runtime closure, so the closure push alone leaves them out; with them
+          cached, a later build whose Cargo.lock is unchanged substitutes them
+          and compiles only the workspace crates.
+        type: boolean
+        default: true
       isolate-home:
         description: >-
           Use a per-job HOME. Recommended on long-lived self-hosted runners so
@@ -195,6 +204,40 @@ jobs:
         run: |
           nix build -L --no-link --print-out-paths "$INSTALLABLE" | tee "$RUNNER_TEMP/out-paths"
 
+      # The closure push sends runtime closures; Crane's dependency builds are
+      # build-time inputs only, so they are listed here explicitly. They are
+      # found through each output's deriver, so an output substituted rather
+      # than built (whose deps were never needed) adds nothing.
+      - name: List the paths to push
+        env:
+          PUSH_CARGO_DEPS: ${{ inputs.push-cargo-deps }}
+        run: |
+          cp "$RUNNER_TEMP/out-paths" "$RUNNER_TEMP/cache-paths"
+          [[ "$PUSH_CARGO_DEPS" == true ]] || exit 0
+          drvs=()
+          while read -r out; do
+            [[ -n "$out" ]] || continue
+            drv=$(nix-store --query --deriver "$out" 2>/dev/null || true)
+            if [[ "$drv" == /nix/store/*.drv ]] && nix-store --check-validity "$drv" 2>/dev/null; then
+              drvs+=("$drv")
+            fi
+          done < "$RUNNER_TEMP/out-paths"
+          ((${#drvs[@]})) || exit 0
+          # Crane's buildDepsOnly names its derivation <pname>-deps[-<version>]
+          # and sets doInstallCargoArtifacts; other *-deps (npm, vendored
+          # sources) do not.
+          nix-store --query --requisites "${drvs[@]}" \
+            | { grep -E -- '-deps(-[^/]*)?\.drv$' || true; } \
+            | while read -r drv; do
+                nix derivation show "$drv" 2>/dev/null \
+                  | grep -q '"doInstallCargoArtifacts": *"1"' || continue
+                nix-store --query --outputs "$drv" | while read -r dep; do
+                  if nix-store --check-validity "$dep" 2>/dev/null; then echo "$dep"; fi
+                done
+              done | sort -u | tee "$RUNNER_TEMP/cargo-deps"
+          cat "$RUNNER_TEMP/cargo-deps" >> "$RUNNER_TEMP/cache-paths"
+          echo "$(wc -l < "$RUNNER_TEMP/cargo-deps") Crane dependency build(s) to push"
+
       - name: Push closure to FlakeHub Cache
         if: ${{ inputs.enqueue-closures && inputs.cache-push == 'action' }}
         env:
@@ -202,7 +245,7 @@ jobs:
         run: |
           command -v curl >/dev/null || { echo "::error::curl is required on the runner"; exit 1; }
           # Store paths never need JSON escaping.
-          paths=$(sed '/^$/d; s/.*/"&"/' "$RUNNER_TEMP/out-paths" | paste -sd, -)
+          paths=$(sed '/^$/d; s/.*/"&"/' "$RUNNER_TEMP/cache-paths" | paste -sd, -)
           printf '{"store_paths":[%s]}' "$paths" \
             | curl -fsS -X POST -H 'Content-Type: application/json' --data-binary @- \
                 "http://$LISTEN/api/enqueue-paths"
@@ -214,7 +257,7 @@ jobs:
         if: ${{ inputs.cache-push == 'closure' }}
         uses: harryaskham/gh-actions/.github/actions/flakehub-push-closure@main
         with:
-          paths-file: ${{ runner.temp }}/out-paths
+          paths-file: ${{ runner.temp }}/cache-paths
           listen: ${{ steps.ports.outputs.listen }}
 
   publish:

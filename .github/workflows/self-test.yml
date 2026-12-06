@@ -2,7 +2,13 @@ name: self-test
 
 # End-to-end check of flakehub-build.yml: build a unique two-path closure on
 # x86_64-linux and aarch64-linux, push it, then on a fresh runner substitute it
-# with local builds disabled. Nothing is published to FlakeHub.
+# with local builds disabled, with the Crane dependency build it was built
+# from. Nothing is published to FlakeHub.
+#
+# aarch64-linux pushes with the cache action (cache-push: action), x86_64-linux
+# with cache-push: closure. The closure push has no post-build hook, so only
+# what the workflow lists reaches the cache: there verify also checks that the
+# other build-time input (*-npm-deps) was left out.
 
 on:
   push:
@@ -31,18 +37,36 @@ jobs:
     with:
       builds: >-
         [
-          {"name": "x86_64-linux", "runner": "ubuntu-latest",
-           "installable": "./test/selftest#packages.x86_64-linux.top"},
           {"name": "aarch64-linux", "runner": "ubuntu-24.04-arm",
            "installable": "./test/selftest#packages.aarch64-linux.top"}
         ]
 
-  verify:
-    needs: build
-    runs-on: ubuntu-latest
+  build-closure:
+    uses: ./.github/workflows/flakehub-build.yml
     permissions:
       id-token: write
       contents: read
+    with:
+      builds: >-
+        [
+          {"name": "x86_64-linux", "runner": "ubuntu-latest",
+           "installable": "./test/selftest#packages.x86_64-linux.top"}
+        ]
+      cache-push: closure
+
+  verify:
+    needs: [build, build-closure]
+    strategy:
+      matrix:
+        include:
+          - {system: x86_64-linux, runner: ubuntu-latest, listed-only: true}
+          - {system: aarch64-linux, runner: ubuntu-24.04-arm, listed-only: false}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      SYSTEM: ${{ matrix.system }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,6 +76,15 @@ jobs:
       - name: Substitute the closure from FlakeHub Cache (no local builds)
         run: |
           out=$(nix build -L --no-link --print-out-paths --max-jobs 0 \
-            ./test/selftest#packages.x86_64-linux.top)
+            "./test/selftest#packages.$SYSTEM.top")
           nix path-info -r "$out"
           test "$(nix path-info -r "$out" | wc -l)" -eq 2
+      - name: Substitute the Crane dependency build (no local builds)
+        run: nix build -L --no-link --max-jobs 0 "./test/selftest#packages.$SYSTEM.deps"
+      - name: The other build-time input was not pushed
+        if: ${{ matrix.listed-only }}
+        run: |
+          if nix build --no-link --max-jobs 0 "./test/selftest#packages.$SYSTEM.other-deps" 2>/dev/null; then
+            echo "::error::other-deps reached the cache; only Crane dependency builds should"
+            exit 1
+          fi
