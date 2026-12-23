@@ -152,9 +152,11 @@ jobs:
           conf="${NIX_CONFIG:-}"
           [[ -n "$EXTRA_NIX_CONF" ]] && conf+=$'\n'"$EXTRA_NIX_CONF"
           if [[ -n "$GITHUB_INPUT_TOKEN" ]]; then
-            # github: inputs use access-tokens; git+ssh://git@github.com inputs
+            # github: inputs of this owner use access-tokens (public ones of
+            # others would each cost a call from the token's hourly REST
+            # allowance, so they get none); git+ssh://git@github.com inputs
             # are rewritten to HTTPS with a masked, process-environment header.
-            conf+=$'\n'"access-tokens = github.com=$GITHUB_INPUT_TOKEN"
+            conf+=$'\n'"access-tokens = github.com/$GITHUB_REPOSITORY_OWNER=$GITHUB_INPUT_TOKEN"
             auth=$(printf 'x-access-token:%s' "$GITHUB_INPUT_TOKEN" | base64 | tr -d '\r\n')
             echo "::add-mask::$auth"
             {
@@ -289,9 +291,11 @@ jobs:
         run: |
           conf="${NIX_CONFIG:-}"
           if [[ -n "$GITHUB_INPUT_TOKEN" ]]; then
-            # github: inputs use access-tokens; git+ssh://git@github.com inputs
+            # github: inputs of this owner use access-tokens (public ones of
+            # others would each cost a call from the token's hourly REST
+            # allowance, so they get none); git+ssh://git@github.com inputs
             # are rewritten to HTTPS with a masked, process-environment header.
-            conf+=$'\n'"access-tokens = github.com=$GITHUB_INPUT_TOKEN"
+            conf+=$'\n'"access-tokens = github.com/$GITHUB_REPOSITORY_OWNER=$GITHUB_INPUT_TOKEN"
             auth=$(printf 'x-access-token:%s' "$GITHUB_INPUT_TOKEN" | base64 | tr -d '\r\n')
             echo "::add-mask::$auth"
             {
